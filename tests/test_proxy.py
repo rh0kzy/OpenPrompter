@@ -270,3 +270,88 @@ def test_content_array_enhanced_preserves_image():
     assert seen["body"]["messages"][0]["content"] == [
         {"type": "image_url", "image_url": {"url": "http://img"}},
         {"type": "text", "text": "Better"}]
+
+
+from openprompter.proxy import check_bind_host, check_recursion, log_enhancement
+
+
+def test_check_recursion_rejects_self_targets():
+    cfg = AppConfig(upstream=UpstreamConfig(base_url="http://127.0.0.1:8787/v1"),
+                    enhancer=Config(enabled=False, api_url="https://enh.example/x"),
+                    server=ServerConfig(port=8787))
+    with pytest.raises(ConfigError):
+        check_recursion(cfg)
+    cfg.upstream.base_url = "https://up.example/v1"
+    cfg.enhancer.api_url = "http://localhost:8787/v1/chat/completions"
+    with pytest.raises(ConfigError):
+        check_recursion(cfg)
+    cfg.enhancer.api_url = "https://enh.example/x"
+    check_recursion(cfg)
+
+
+def test_check_bind_host():
+    check_bind_host("127.0.0.1", allow_remote=False)
+    check_bind_host("localhost", allow_remote=False)
+    with pytest.raises(ConfigError):
+        check_bind_host("0.0.0.0", allow_remote=False)
+    check_bind_host("0.0.0.0", allow_remote=True)
+
+
+def test_log_written_with_0600(tmp_path):
+    log = tmp_path / "logs" / "enh.jsonl"
+    log_enhancement(ServerConfig(log_path=log), {"status": "enhanced", "original": "a"})
+    record = json.loads(log.read_text().strip())
+    assert record["status"] == "enhanced"
+    assert (log.stat().st_mode & 0o777) == 0o600
+
+
+def test_log_disabled_writes_nothing(tmp_path):
+    log = tmp_path / "enh.jsonl"
+    log_enhancement(ServerConfig(log_enabled=False, log_path=log), {"status": "enhanced"})
+    assert not log.exists()
+
+
+def test_log_unwritable_path_does_not_raise(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    log_enhancement(ServerConfig(log_path=blocker / "sub" / "enh.jsonl"), {"status": "x"})
+
+
+def test_proxy_logs_enhanced_and_fallback(tmp_path):
+    log = tmp_path / "enh.jsonl"
+
+    def upstream(request):
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Better"}}]})
+
+    with enhancer_app(upstream, enhancer, server_kw={"log_path": log}) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    first = json.loads(log.read_text().splitlines()[0])
+    assert first["status"] == "enhanced"
+    assert first["original"] == "rough prompt"
+    assert first["enhanced"] == "Better"
+
+    def failing(request):
+        return httpx.Response(500)
+
+    with enhancer_app(upstream, failing, server_kw={"log_path": log}) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    second = json.loads(log.read_text().splitlines()[1])
+    assert second["status"] == "fallback_error"
+    assert second["enhanced"] is None
+
+
+def test_proxy_logs_timeout_status(tmp_path):
+    log = tmp_path / "enh.jsonl"
+
+    def upstream(request):
+        return httpx.Response(200, json={})
+
+    def timeout(request):
+        raise httpx.TimeoutException("slow")
+
+    with enhancer_app(upstream, timeout, server_kw={"log_path": log}) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    assert json.loads(log.read_text().splitlines()[0])["status"] == "fallback_timeout"

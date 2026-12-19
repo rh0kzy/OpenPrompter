@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import httpx
 from starlette.applications import Starlette
@@ -11,8 +15,16 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
-from .config import AppConfig, ConfigError
-from .enhancer import EnhancerError, enhance_prompt, should_enhance
+from .config import AppConfig, ConfigError, ServerConfig
+from .enhancer import (
+    EnhancerEmpty,
+    EnhancerError,
+    EnhancerTimeout,
+    enhance_prompt,
+    should_enhance,
+)
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 HOP_BY_HOP = {
     "connection",
@@ -131,13 +143,81 @@ async def _maybe_enhance(
     if not isinstance(payload, dict):
         return body
     text = get_last_user_text(payload)
-    if text is None or not should_enhance(text, cfg.enhancer):
+    if text is None:
         return body
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "model": payload.get("model"),
+        "enhancer_model": cfg.enhancer.model,
+        "original": text,
+    }
+    if not should_enhance(text, cfg.enhancer):
+        log_enhancement(
+            cfg.server, {**record, "status": "skipped", "enhanced": None, "duration_ms": 0}
+        )
+        return body
+    started = time.perf_counter()
+    enhanced: str | None = None
     try:
         enhanced = await enhance_prompt(text, cfg.enhancer, client)
+    except EnhancerTimeout:
+        status = "fallback_timeout"
+    except EnhancerEmpty:
+        status = "fallback_empty"
     except EnhancerError:
+        status = "fallback_error"
+    else:
+        status = "enhanced"
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    log_enhancement(
+        cfg.server,
+        {**record, "status": status, "enhanced": enhanced, "duration_ms": duration_ms},
+    )
+    if enhanced is None:
         return body
     return json.dumps(rewrite_last_user_message(payload, enhanced)).encode()
+
+
+def _effective_port(url: str) -> tuple[str | None, int]:
+    parts = urlsplit(url)
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.hostname, port
+
+
+def check_recursion(cfg: AppConfig) -> None:
+    for url in (cfg.upstream.base_url, cfg.enhancer.api_url):
+        if not url:
+            continue
+        host, port = _effective_port(url)
+        if host in LOOPBACK_HOSTS and port == cfg.server.port:
+            raise ConfigError(
+                f"{url} points at the proxy itself "
+                f"({cfg.server.host}:{cfg.server.port})"
+            )
+
+
+def check_bind_host(host: str, allow_remote: bool) -> None:
+    if allow_remote or host in LOOPBACK_HOSTS:
+        return
+    raise ConfigError(
+        f"Refusing to bind {host}: pass --allow-remote to expose the proxy."
+    )
+
+
+def log_enhancement(cfg: ServerConfig, record: dict) -> None:
+    if not cfg.log_enabled:
+        return
+    try:
+        cfg.log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(cfg.log_path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, (json.dumps(record) + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 def create_app(
