@@ -112,3 +112,161 @@ def test_create_app_validates_upstream():
     with pytest.raises(ConfigError):
         create_app(AppConfig(upstream=UpstreamConfig(base_url="https://x/v1", style="anthropic"),
                              enhancer=Config(enabled=False), server=ServerConfig()))
+
+
+import json
+
+from openprompter.proxy import get_last_user_text, rewrite_last_user_message
+
+
+def chat_body(content="rough prompt", model="gpt-x"):
+    return {"model": model, "messages": [{"role": "user", "content": content}]}
+
+
+def test_get_last_user_text_string():
+    body = {"messages": [{"role": "user", "content": "first"},
+                         {"role": "assistant", "content": "reply"},
+                         {"role": "user", "content": "last"}]}
+    assert get_last_user_text(body) == "last"
+
+
+def test_get_last_user_text_content_array():
+    body = {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "a"},
+        {"type": "image_url", "image_url": {"url": "http://img"}},
+        {"type": "text", "text": "b"},
+    ]}]}
+    assert get_last_user_text(body) == "a\nb"
+
+
+def test_get_last_user_text_none():
+    assert get_last_user_text({"messages": [{"role": "assistant", "content": "x"}]}) is None
+    assert get_last_user_text({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "http://img"}}]}]}) is None
+    assert get_last_user_text({}) is None
+
+
+def test_rewrite_does_not_mutate_input():
+    body = chat_body()
+    new = rewrite_last_user_message(body, "better")
+    assert new["messages"][0]["content"] == "better"
+    assert body["messages"][0]["content"] == "rough prompt"
+
+
+def test_rewrite_content_array_preserves_image():
+    body = {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "http://img"}},
+        {"type": "text", "text": "a"},
+        {"type": "text", "text": "b"},
+    ]}]}
+    parts = rewrite_last_user_message(body, "better")["messages"][0]["content"]
+    assert parts == [{"type": "image_url", "image_url": {"url": "http://img"}},
+                     {"type": "text", "text": "better"}]
+
+
+def enhancer_app(upstream_handler, enhancer_handler, server_kw=None, **enh_kw):
+    enh = Config(provider="openai", api_url="https://enh.example/v1/chat/completions",
+                 model="em", api_key="ek", **enh_kw)
+
+    def handler(request):
+        if request.url.host == "enh.example":
+            return enhancer_handler(request)
+        return upstream_handler(request)
+
+    cfg = AppConfig(upstream=UpstreamConfig(base_url="https://up.example/v1"),
+                    enhancer=enh, server=ServerConfig(**(server_kw or {})))
+    return TestClient(create_app(cfg, transport=httpx.MockTransport(handler)))
+
+
+def test_chat_request_enhanced():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Enhanced!"}}]})
+
+    with enhancer_app(upstream, enhancer) as client:
+        r = client.post("/v1/chat/completions", json=chat_body())
+    assert r.status_code == 200
+    assert seen["body"]["messages"][-1]["content"] == "Enhanced!"
+
+
+def test_enhancer_error_forwards_original():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(500, json={"error": "boom"})
+
+    with enhancer_app(upstream, enhancer) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    assert seen["body"]["messages"][-1]["content"] == "rough prompt"
+
+
+def test_empty_enhancement_forwards_original():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "   "}}]})
+
+    with enhancer_app(upstream, enhancer) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    assert seen["body"]["messages"][-1]["content"] == "rough prompt"
+
+
+def test_skip_rules_forward_original():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Enhanced!"}}]})
+
+    with enhancer_app(upstream, enhancer, min_chars=100) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    assert seen["body"]["messages"][-1]["content"] == "rough prompt"
+
+
+def test_malformed_json_forwarded_unchanged():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = request.content
+        return httpx.Response(200, json={})
+
+    with make_client(upstream) as client:
+        client.post("/v1/chat/completions", content=b"not json",
+                    headers={"content-type": "application/json"})
+    assert seen["body"] == b"not json"
+
+
+def test_content_array_enhanced_preserves_image():
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Better"}}]})
+
+    body = {"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "http://img"}},
+        {"type": "text", "text": "a"}]}]}
+    with enhancer_app(upstream, enhancer) as client:
+        client.post("/v1/chat/completions", json=body)
+    assert seen["body"]["messages"][0]["content"] == [
+        {"type": "image_url", "image_url": {"url": "http://img"}},
+        {"type": "text", "text": "Better"}]
