@@ -84,11 +84,15 @@ def parse_enhancer_response(data: dict, style: str) -> str:
         blocks = data.get("content")
         if not isinstance(blocks, list):
             raise EnhancerError("unexpected enhancer response")
-        text = "".join(
-            block.get("text", "")
-            for block in blocks
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
+        texts = []
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            text = block.get("text")
+            if not isinstance(text, str):
+                raise EnhancerError("unexpected enhancer response")
+            texts.append(text)
+        text = "".join(texts)
     else:
         try:
             text = data["choices"][0]["message"]["content"]

@@ -106,3 +106,13 @@ def test_invalid_port(monkeypatch, tmp_path):
 def test_load_config_wrapper(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     assert load_config(tmp_path).provider == "openai"
+
+
+def test_boolean_flags_must_be_booleans(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    write_cfg(tmp_path, {"enhancer": {"enabled": "false"}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+    write_cfg(tmp_path, {"server": {"log_enabled": "no"}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)

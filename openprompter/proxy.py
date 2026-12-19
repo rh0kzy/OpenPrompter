@@ -145,6 +145,8 @@ async def _maybe_enhance(
     text = get_last_user_text(payload)
     if text is None:
         return body
+    if not cfg.enhancer.enabled:
+        return body
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "model": payload.get("model"),
@@ -165,6 +167,8 @@ async def _maybe_enhance(
     except EnhancerEmpty:
         status = "fallback_empty"
     except EnhancerError:
+        status = "fallback_error"
+    except Exception:
         status = "fallback_error"
     else:
         status = "enhanced"

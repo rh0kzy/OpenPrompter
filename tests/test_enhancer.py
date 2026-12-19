@@ -103,3 +103,8 @@ def test_enhance_prompt_timeout():
         raise httpx.TimeoutException("slow")
     with pytest.raises(EnhancerError):
         run_with(handler, lambda c: enhance_prompt("rough", cfg(), c))
+
+
+def test_parse_anthropic_non_string_text():
+    with pytest.raises(EnhancerError):
+        parse_enhancer_response({"content": [{"type": "text", "text": None}]}, "anthropic")

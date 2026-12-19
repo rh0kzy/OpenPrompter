@@ -174,7 +174,8 @@ def enhancer_app(upstream_handler, enhancer_handler, server_kw=None, **enh_kw):
         return upstream_handler(request)
 
     cfg = AppConfig(upstream=UpstreamConfig(base_url="https://up.example/v1"),
-                    enhancer=enh, server=ServerConfig(**(server_kw or {})))
+                    enhancer=enh,
+                    server=ServerConfig(**{"log_enabled": False, **(server_kw or {})}))
     return TestClient(create_app(cfg, transport=httpx.MockTransport(handler)))
 
 
@@ -326,7 +327,7 @@ def test_proxy_logs_enhanced_and_fallback(tmp_path):
     def enhancer(request):
         return httpx.Response(200, json={"choices": [{"message": {"content": "Better"}}]})
 
-    with enhancer_app(upstream, enhancer, server_kw={"log_path": log}) as client:
+    with enhancer_app(upstream, enhancer, server_kw={"log_path": log, "log_enabled": True}) as client:
         client.post("/v1/chat/completions", json=chat_body())
     first = json.loads(log.read_text().splitlines()[0])
     assert first["status"] == "enhanced"
@@ -336,7 +337,7 @@ def test_proxy_logs_enhanced_and_fallback(tmp_path):
     def failing(request):
         return httpx.Response(500)
 
-    with enhancer_app(upstream, failing, server_kw={"log_path": log}) as client:
+    with enhancer_app(upstream, failing, server_kw={"log_path": log, "log_enabled": True}) as client:
         client.post("/v1/chat/completions", json=chat_body())
     second = json.loads(log.read_text().splitlines()[1])
     assert second["status"] == "fallback_error"
@@ -352,6 +353,41 @@ def test_proxy_logs_timeout_status(tmp_path):
     def timeout(request):
         raise httpx.TimeoutException("slow")
 
-    with enhancer_app(upstream, timeout, server_kw={"log_path": log}) as client:
+    with enhancer_app(upstream, timeout, server_kw={"log_path": log, "log_enabled": True}) as client:
         client.post("/v1/chat/completions", json=chat_body())
     assert json.loads(log.read_text().splitlines()[0])["status"] == "fallback_timeout"
+
+
+def test_disabled_enhancer_does_not_log(tmp_path):
+    log = tmp_path / "enh.jsonl"
+
+    def upstream(request):
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "X"}}]})
+
+    with enhancer_app(upstream, enhancer, server_kw={"log_path": log, "log_enabled": True},
+                      enabled=False) as client:
+        client.post("/v1/chat/completions", json=chat_body())
+    assert not log.exists()
+
+
+def test_unexpected_enhancer_exception_forwards_original(monkeypatch):
+    seen = {}
+
+    def upstream(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    def enhancer(request):
+        return httpx.Response(200)
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("enhancer bug")
+
+    monkeypatch.setattr("openprompter.proxy.enhance_prompt", boom)
+    with enhancer_app(upstream, enhancer) as client:
+        r = client.post("/v1/chat/completions", json=chat_body())
+    assert r.status_code == 200
+    assert seen["body"]["messages"][-1]["content"] == "rough prompt"

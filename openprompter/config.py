@@ -151,6 +151,12 @@ def _as_float(value, name: str) -> float:
         raise ConfigError(f"{name} must be a number, got {value!r}") from e
 
 
+def _as_bool(value, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{name} must be true or false, got {value!r}")
+    return value
+
+
 def _headers(value, name: str) -> dict[str, str]:
     if value is None:
         return {}
@@ -201,7 +207,7 @@ def load_app_config(
         enhancer_data.get("api_key"),
     )
 
-    enabled = bool(enhancer_data.get("enabled", True))
+    enabled = _as_bool(enhancer_data.get("enabled", True), "enabled")
     if enabled and not api_key:
         raise ConfigError(
             f"No API key for provider '{provider}'. Set {preset['env']} "
@@ -270,7 +276,7 @@ def load_app_config(
     server = ServerConfig(
         host=_pick(_env("OPENPROMPTER_HOST"), server_data.get("host"), "127.0.0.1"),
         port=port,
-        log_enabled=bool(server_data.get("log_enabled", True)),
+        log_enabled=_as_bool(server_data.get("log_enabled", True), "log_enabled"),
         log_path=Path(log_path_raw).expanduser() if log_path_raw else default_log_path(),
     )
 
