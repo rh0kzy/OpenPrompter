@@ -208,7 +208,7 @@ def load_app_config(
     )
 
     enabled = _as_bool(enhancer_data.get("enabled", True), "enabled")
-    if enabled and not api_key:
+    if enabled and not api_key and preset["env"]:
         raise ConfigError(
             f"No API key for provider '{provider}'. Set {preset['env']} "
             f"or OPENPROMPTER_API_KEY."

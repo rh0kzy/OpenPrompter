@@ -116,3 +116,11 @@ def test_boolean_flags_must_be_booleans(monkeypatch, tmp_path):
     write_cfg(tmp_path, {"server": {"log_enabled": "no"}})
     with pytest.raises(ConfigError):
         load_app_config(tmp_path)
+
+
+def test_keyless_provider_needs_no_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENPROMPTER_ENHANCER_PROVIDER", "ollama")
+    cfg = load_app_config(tmp_path)
+    assert cfg.enhancer.provider == "ollama"
+    assert cfg.enhancer.api_key is None
