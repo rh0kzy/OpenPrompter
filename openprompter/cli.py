@@ -18,7 +18,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_app_config()
     if args.host:
         cfg.server.host = args.host
-    if args.port:
+    if args.port is not None:
+        if not 1 <= args.port <= 65535:
+            raise ConfigError(
+                f"port must be between 1 and 65535, got {args.port}"
+            )
         cfg.server.port = args.port
     check_bind_host(cfg.server.host, args.allow_remote)
     check_recursion(cfg)

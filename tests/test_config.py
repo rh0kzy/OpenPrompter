@@ -124,3 +124,40 @@ def test_keyless_provider_needs_no_key(monkeypatch, tmp_path):
     cfg = load_app_config(tmp_path)
     assert cfg.enhancer.provider == "ollama"
     assert cfg.enhancer.api_key is None
+
+
+def test_log_path_must_be_string(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    write_cfg(tmp_path, {"server": {"log_path": 123}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+
+
+def test_timeout_must_be_finite_positive(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    write_cfg(tmp_path, {"enhancer": {"timeout_s": "nan"}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+
+
+def test_port_rejects_bool_and_fraction(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    write_cfg(tmp_path, {"server": {"port": True}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+    write_cfg(tmp_path, {"server": {"port": 8787.9}})
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+
+
+def test_invalid_enhancer_url(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENPROMPTER_API_URL", "not a url")
+    with pytest.raises(ConfigError):
+        load_app_config(tmp_path)
+
+
+def test_legacy_extra_headers_mapped(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    write_cfg(tmp_path, {"extra_headers": {"X-A": "1"}})
+    assert load_app_config(tmp_path).enhancer.extra_headers == {"X-A": "1"}

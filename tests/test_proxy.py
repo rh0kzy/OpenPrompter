@@ -30,19 +30,24 @@ def test_upstream_target():
     assert upstream_target("https://up.example/v1", "/v1/chat/completions") == "https://up.example/v1/chat/completions"
     assert upstream_target("https://up.example", "/v1/models") == "https://up.example/v1/models"
     assert upstream_target("https://up.example/openai/v1", "/v1/chat/completions") == "https://up.example/openai/v1/chat/completions"
+    assert upstream_target("https://up.example/v1", "/v1") == "https://up.example/v1"
 
 
 def test_request_headers_filtered():
-    headers = {"host": "localhost:8787", "accept-encoding": "gzip", "content-length": "5",
-               "connection": "keep-alive", "x-keep": "1", "authorization": "Bearer client"}
-    assert filter_request_headers(headers, None) == {"x-keep": "1", "authorization": "Bearer client"}
-    assert filter_request_headers(headers, "up-key")["authorization"] == "Bearer up-key"
+    headers = [("host", "localhost:8787"), ("accept-encoding", "gzip"),
+               ("content-length", "5"), ("connection", "keep-alive"),
+               ("x-keep", "1"), ("authorization", "Bearer client")]
+    assert filter_request_headers(headers, None) == [("x-keep", "1"),
+                                                     ("authorization", "Bearer client")]
+    assert filter_request_headers(headers, "up-key") == [("x-keep", "1"),
+                                                         ("authorization", "Bearer up-key")]
 
 
 def test_response_headers_filtered():
     headers = {"content-encoding": "gzip", "content-length": "10", "transfer-encoding": "chunked",
                "content-type": "application/json", "x-up": "1"}
-    assert filter_response_headers(headers) == {"content-type": "application/json", "x-up": "1"}
+    assert filter_response_headers(headers) == [("content-type", "application/json"),
+                                                ("x-up", "1")]
 
 
 def test_passthrough_non_chat_path():
@@ -391,3 +396,70 @@ def test_unexpected_enhancer_exception_forwards_original(monkeypatch):
         r = client.post("/v1/chat/completions", json=chat_body())
     assert r.status_code == 200
     assert seen["body"]["messages"][-1]["content"] == "rough prompt"
+
+
+def test_duplicate_request_headers_forwarded():
+    seen = {}
+
+    def handler(request):
+        seen["cookies"] = request.headers.get_list("cookie")
+        return httpx.Response(200)
+
+    with make_client(handler) as client:
+        client.get("/v1/models", headers=[("cookie", "a=1"), ("cookie", "b=2")])
+    assert seen["cookies"] == ["a=1", "b=2"]
+
+
+def test_duplicate_response_headers_preserved():
+    def handler(request):
+        return httpx.Response(200, headers=[("set-cookie", "a=1"), ("set-cookie", "b=2")])
+
+    with make_client(handler) as client:
+        r = client.get("/v1/models")
+    assert r.headers.get_list("set-cookie") == ["a=1", "b=2"]
+
+
+def test_sse_chunks_passthrough():
+    payload = b"data: one\n\ndata: two\n\n"
+
+    def handler(request):
+        return httpx.Response(200, content=payload,
+                              headers={"content-type": "text/event-stream"})
+
+    with make_client(handler) as client:
+        with client.stream("GET", "/v1/models") as r:
+            streamed = b"".join(r.iter_bytes())
+    assert streamed == payload
+    assert r.headers["content-type"] == "text/event-stream"
+
+
+def test_query_string_forwarded():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200)
+
+    with make_client(handler) as client:
+        client.get("/v1/models?foo=bar")
+    assert seen["url"] == "https://up.example/v1/models?foo=bar"
+
+
+def test_client_authorization_forwarded():
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200)
+
+    with make_client(handler) as client:
+        client.get("/v1/models", headers={"Authorization": "Bearer client"})
+    assert seen["auth"] == "Bearer client"
+
+
+def test_existing_log_file_tightened_to_0600(tmp_path):
+    log = tmp_path / "enh.jsonl"
+    log.write_text("")
+    log.chmod(0o644)
+    log_enhancement(ServerConfig(log_path=log), {"status": "x"})
+    assert (log.stat().st_mode & 0o777) == 0o600

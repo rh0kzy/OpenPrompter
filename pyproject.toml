@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openprompter"
 version = "0.1.0"
-description = "AI-powered prompt enhancer between you and the AI - CLI + MCP server"
+description = "AI-powered prompt enhancer between you and the AI - CLI + local proxy"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

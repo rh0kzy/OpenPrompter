@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -43,30 +44,40 @@ RESPONSE_DROP = HOP_BY_HOP | {"content-encoding", "content-length"}
 
 def upstream_target(base_url: str, path: str) -> str:
     base = base_url.rstrip("/")
-    if base.endswith("/v1") and path.startswith("/v1/"):
-        path = path[len("/v1"):]
+    if base.endswith("/v1"):
+        if path == "/v1":
+            path = ""
+        elif path.startswith("/v1/"):
+            path = path[len("/v1"):]
     return base + path
 
 
 def filter_request_headers(
-    headers: dict[str, str], upstream_api_key: str | None
-) -> dict[str, str]:
-    result = {
-        name.lower(): value
-        for name, value in headers.items()
+    headers: Iterable[tuple[str, str]], upstream_api_key: str | None
+) -> list[tuple[str, str]]:
+    result = [
+        (name.lower(), value)
+        for name, value in headers
         if name.lower() not in REQUEST_DROP
-    }
+    ]
     if upstream_api_key:
-        result["authorization"] = f"Bearer {upstream_api_key}"
+        result = [(name, value) for name, value in result if name != "authorization"]
+        result.append(("authorization", f"Bearer {upstream_api_key}"))
     return result
 
 
-def filter_response_headers(headers: dict[str, str]) -> dict[str, str]:
-    return {
-        name.lower(): value
-        for name, value in headers.items()
+def _header_items(headers) -> Iterable[tuple[str, str]]:
+    if hasattr(headers, "multi_items"):
+        return headers.multi_items()
+    return list(headers.items())
+
+
+def filter_response_headers(headers) -> list[tuple[str, str]]:
+    return [
+        (name.lower(), value)
+        for name, value in _header_items(headers)
         if name.lower() not in RESPONSE_DROP
-    }
+    ]
 
 
 async def _response_stream(response: httpx.Response):
@@ -217,6 +228,7 @@ def log_enhancement(cfg: ServerConfig, record: dict) -> None:
         cfg.log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(cfg.log_path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
         try:
+            os.fchmod(fd, 0o600)
             os.write(fd, (json.dumps(record) + "\n").encode())
         finally:
             os.close(fd)
@@ -250,10 +262,12 @@ def create_app(
         target = upstream_target(cfg.upstream.base_url, request.url.path)
         if request.url.query:
             target = f"{target}?{request.url.query}"
-        headers = filter_request_headers(
-            dict(request.headers), cfg.upstream.api_key
-        )
-        headers.update(cfg.upstream.extra_headers)
+        raw_headers = [
+            (name.decode("latin-1"), value.decode("latin-1"))
+            for name, value in request.scope["headers"]
+        ]
+        headers = filter_request_headers(raw_headers, cfg.upstream.api_key)
+        headers.extend((str(k), str(v)) for k, v in cfg.upstream.extra_headers.items())
         client: httpx.AsyncClient = request.app.state.client
         upstream_request = client.build_request(
             request.method, target, headers=headers, content=body
@@ -262,11 +276,15 @@ def create_app(
             upstream_response = await client.send(upstream_request, stream=True)
         except httpx.HTTPError as exc:
             return PlainTextResponse(f"upstream error: {exc}", status_code=502)
-        return StreamingResponse(
+        response = StreamingResponse(
             _response_stream(upstream_response),
             status_code=upstream_response.status_code,
-            headers=filter_response_headers(dict(upstream_response.headers)),
         )
+        response.raw_headers = [
+            (name.encode("latin-1"), value.encode("latin-1"))
+            for name, value in filter_response_headers(upstream_response.headers)
+        ]
+        return response
 
     return Starlette(
         routes=[

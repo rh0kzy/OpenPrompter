@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ PROVIDERS = {
 
 CONFIG_NAME = ".openprompter.json"
 
-LEGACY_ENHANCER_KEYS = ("provider", "api_url", "model", "api_key")
+LEGACY_ENHANCER_KEYS = ("provider", "api_url", "model", "api_key", "extra_headers")
 
 
 class ConfigError(Exception):
@@ -138,6 +139,10 @@ def _pick(*values):
 
 
 def _as_int(value, name: str) -> int:
+    if isinstance(value, bool):
+        raise ConfigError(f"{name} must be an integer, got {value!r}")
+    if isinstance(value, float) and not value.is_integer():
+        raise ConfigError(f"{name} must be an integer, got {value!r}")
     try:
         return int(value)
     except (TypeError, ValueError) as e:
@@ -163,6 +168,12 @@ def _headers(value, name: str) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ConfigError(f"{name} must be an object of string values")
     return {str(k): str(v) for k, v in value.items()}
+
+
+def _check_url(url: str, name: str) -> str:
+    if url and not url.startswith(("http://", "https://")):
+        raise ConfigError(f"{name} must start with http:// or https://, got {url!r}")
+    return url
 
 
 def normalize_upstream_base(url: str) -> str:
@@ -195,8 +206,9 @@ def load_app_config(
         )
     preset = PROVIDERS[provider]
 
-    api_url = _pick(
-        _env("OPENPROMPTER_API_URL"), enhancer_data.get("api_url"), preset["url"]
+    api_url = _check_url(
+        _pick(_env("OPENPROMPTER_API_URL"), enhancer_data.get("api_url"), preset["url"]),
+        "api_url",
     )
     model = _pick(
         _env("OPENPROMPTER_MODEL"), enhancer_data.get("model"), preset["model"]
@@ -218,8 +230,8 @@ def load_app_config(
         _pick(_env("OPENPROMPTER_TIMEOUT_S"), enhancer_data.get("timeout_s"), 8.0),
         "timeout_s",
     )
-    if timeout_s <= 0:
-        raise ConfigError("timeout_s must be positive")
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ConfigError("timeout_s must be a finite positive number")
 
     min_chars = _as_int(enhancer_data.get("min_chars", 0), "min_chars")
     max_prompt_chars = _as_int(
@@ -254,8 +266,11 @@ def load_app_config(
     )
 
     upstream = UpstreamConfig(
-        base_url=normalize_upstream_base(
-            _pick(_env("OPENPROMPTER_UPSTREAM_URL"), upstream_data.get("base_url"), "")
+        base_url=_check_url(
+            normalize_upstream_base(
+                _pick(_env("OPENPROMPTER_UPSTREAM_URL"), upstream_data.get("base_url"), "")
+            ),
+            "upstream.base_url",
         ),
         api_key=_pick(
             _env("OPENPROMPTER_UPSTREAM_API_KEY"), upstream_data.get("api_key")
@@ -273,6 +288,8 @@ def load_app_config(
         raise ConfigError(f"port must be between 1 and 65535, got {port}")
 
     log_path_raw = _pick(_env("OPENPROMPTER_LOG_PATH"), server_data.get("log_path"))
+    if log_path_raw is not None and not isinstance(log_path_raw, str):
+        raise ConfigError("log_path must be a string")
     server = ServerConfig(
         host=_pick(_env("OPENPROMPTER_HOST"), server_data.get("host"), "127.0.0.1"),
         port=port,

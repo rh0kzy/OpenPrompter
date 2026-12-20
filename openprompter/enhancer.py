@@ -116,6 +116,8 @@ async def enhance_prompt(prompt: str, cfg: Config, client: httpx.AsyncClient) ->
         raise EnhancerTimeout(str(e)) from e
     except httpx.HTTPError as e:
         raise EnhancerError(str(e)) from e
+    except ValueError as e:
+        raise EnhancerError(f"invalid enhancer URL: {e}") from e
     if response.status_code >= 400:
         raise EnhancerError(f"enhancer HTTP {response.status_code}")
     try:

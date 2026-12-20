@@ -53,3 +53,10 @@ def test_serve_refuses_remote_without_flag(monkeypatch, capsys):
     monkeypatch.setattr(cli, "load_app_config", lambda: fake_cfg())
     assert cli.main(["serve", "--host", "0.0.0.0"]) == 2
     assert "allow-remote" in capsys.readouterr().err
+
+
+def test_serve_port_validation(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "load_app_config", lambda: fake_cfg())
+    assert cli.main(["serve", "--port", "70000"]) == 2
+    assert cli.main(["serve", "--port", "0"]) == 2
+    assert "port" in capsys.readouterr().err
